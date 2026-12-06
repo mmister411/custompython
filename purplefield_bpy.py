@@ -1,5 +1,6 @@
 import bpy
 import math
+import os
 
 
 # =========================================================
@@ -10,8 +11,90 @@ FPS = 30
 DURATION_SECONDS = 600          # 10 minutes
 TOTAL_FRAMES = FPS * DURATION_SECONDS
 
-WIDTH = 1920
-HEIGHT = 1080
+
+# =========================================================
+# OUTPUT ORIENTATION
+# =========================================================
+#
+# Switch between:
+#
+#   "LANDSCAPE" = 1920 x 1080
+#   "PORTRAIT"  = 1080 x 1920
+#
+# The background plane is automatically resized to preserve
+# the same amount of overscan around the camera frame.
+#
+
+OUTPUT_ORIENTATION = "PORTRAIT"
+
+
+def get_output_format(orientation):
+
+    orientation = orientation.upper()
+
+    if orientation == "LANDSCAPE":
+
+        width = 1920
+        height = 1080
+
+    elif orientation == "PORTRAIT":
+
+        width = 1080
+        height = 1920
+
+    else:
+
+        raise ValueError(
+            'OUTPUT_ORIENTATION must be "LANDSCAPE" or "PORTRAIT".'
+        )
+
+    # Keep the existing vertical plane size.
+    #
+    # Landscape:
+    #   X = 8.0
+    #   Y = 4.5
+    #
+    # Portrait automatically derives the equivalent X scale
+    # from the selected render aspect ratio.
+    #
+    # This preserves the same relative overscan around the
+    # orthographic camera frame.
+
+    plane_scale_y = 4.5
+
+    plane_scale_x = (
+        plane_scale_y
+        * (width / height)
+    )
+
+    return (
+        width,
+        height,
+        plane_scale_x,
+        plane_scale_y
+    )
+
+
+OUTPUT_ORIENTATION = OUTPUT_ORIENTATION.upper()
+
+(
+    WIDTH,
+    HEIGHT,
+    PLANE_SCALE_X,
+    PLANE_SCALE_Y
+) = get_output_format(
+    OUTPUT_ORIENTATION
+)
+
+
+# =========================================================
+# CLEAN UP OLD FRAME HANDLER
+# =========================================================
+
+# Removes the handler used by older versions of this script.
+for handler in list(bpy.app.handlers.frame_change_pre):
+    if getattr(handler, "__name__", "") == "update_abstract_loop":
+        bpy.app.handlers.frame_change_pre.remove(handler)
 
 
 # =========================================================
@@ -35,16 +118,98 @@ scene.render.resolution_y = HEIGHT
 scene.render.resolution_percentage = 100
 
 scene.render.fps = FPS
+scene.render.fps_base = 1.0
 
 scene.frame_start = 1
 scene.frame_end = TOTAL_FRAMES
 
-# Render PNG frames rather than directly to video.
-scene.render.image_settings.file_format = 'PNG'
+
+# =========================================================
+# EEVEE QUALITY / PERFORMANCE
+# =========================================================
+#
+# This scene is extremely simple:
+#
+#   - one flat plane
+#   - one procedural emission shader
+#   - no scene lights
+#   - no reflections
+#   - no transparent geometry
+#   - no moving geometry
+#
+# 16 samples gives us a cleaner result while remaining
+# considerably lighter than the normal 64-sample default.
+#
+
+eevee = scene.eevee
+
+eevee.taa_render_samples = 16
+
+# This material does not need ray-traced illumination.
+eevee.use_raytracing = False
+
+# No screen-space effects need extra image-border rendering.
+eevee.use_overscan = False
+
+
+# =========================================================
+# GENERAL RENDER PERFORMANCE
+# =========================================================
+
+# Nothing in this scene needs motion blur.
+scene.render.use_motion_blur = False
+
+# There are no image textures.
+scene.render.anisotropic_filter = 'FILTER_0'
+
+# Reuse render data across animation frames.
+scene.render.use_persistent_data = True
+
+# Lock Blender's interface during rendering so more
+# resources can remain available to the render.
+scene.render.use_lock_interface = True
+
+# The scene does not use the Video Sequencer.
+scene.render.use_sequencer = False
+
+# The scene does not use compositor nodes.
+scene.render.use_compositing = False
+
+
+# =========================================================
+# GRADIENT SMOOTHING
+# =========================================================
+#
+# Dithering is important for this particular image because
+# it contains large areas of very dark, slowly changing
+# purple. Those are especially susceptible to visible
+# tonal banding.
+#
+
+scene.render.dither_intensity = 1.0
+
+
+# =========================================================
+# VIDEO OUTPUT
+# =========================================================
+
+scene.render.image_settings.media_type = 'VIDEO'
 scene.render.image_settings.color_mode = 'RGB'
 
-# Creates a /renders folder beside the .blend file.
-scene.render.filepath = "//renders/frame_"
+scene.render.ffmpeg.format = 'MPEG4'
+scene.render.ffmpeg.codec = 'H264'
+
+# Cleaner than HIGH for subtle dark gradients.
+scene.render.ffmpeg.constant_rate_factor = 'PERC_LOSSLESS'
+
+# GOOD keeps encoding efficient without making the encode
+# portion unnecessarily slow.
+scene.render.ffmpeg.ffmpeg_preset = 'GOOD'
+
+render_dir = bpy.path.abspath("//renders")
+os.makedirs(render_dir, exist_ok=True)
+
+scene.render.filepath = "//renders/abstract_loop_potrait.mp4"
 
 
 # =========================================================
@@ -60,7 +225,13 @@ world_nodes = scene.world.node_tree.nodes
 world_bg = world_nodes.get("Background")
 
 if world_bg:
-    world_bg.inputs["Color"].default_value = (0.0, 0.0, 0.0, 1.0)
+    world_bg.inputs["Color"].default_value = (
+        0.0,
+        0.0,
+        0.0,
+        1.0
+    )
+
     world_bg.inputs["Strength"].default_value = 1.0
 
 
@@ -68,7 +239,9 @@ if world_bg:
 # CAMERA
 # =========================================================
 
-bpy.ops.object.camera_add(location=(0.0, 0.0, 4.0))
+bpy.ops.object.camera_add(
+    location=(0.0, 0.0, 4.0)
+)
 
 camera = bpy.context.object
 camera.name = "Camera"
@@ -83,20 +256,43 @@ scene.camera = camera
 # BACKGROUND PLANE
 # =========================================================
 
-bpy.ops.mesh.primitive_plane_add(location=(0.0, 0.0, 0.0))
+bpy.ops.mesh.primitive_plane_add(
+    location=(0.0, 0.0, 0.0)
+)
 
 plane = bpy.context.object
 plane.name = "AbstractBackgroundPlane"
 
-# Slightly larger than the camera view so edges never appear.
-plane.scale = (8.0, 4.5, 1.0)
+plane.scale = (
+    PLANE_SCALE_X,
+    PLANE_SCALE_Y,
+    1.0
+)
+
+
+# =========================================================
+# REMOVE OLD MATERIAL
+# =========================================================
+
+old_mat = bpy.data.materials.get(
+    "AbstractFieldMaterial"
+)
+
+if old_mat is not None:
+    bpy.data.materials.remove(
+        old_mat,
+        do_unlink=True
+    )
 
 
 # =========================================================
 # MATERIAL
 # =========================================================
 
-mat = bpy.data.materials.new(name="AbstractFieldMaterial")
+mat = bpy.data.materials.new(
+    name="AbstractFieldMaterial"
+)
+
 mat.use_nodes = True
 
 plane.data.materials.clear()
@@ -113,6 +309,7 @@ nodes.clear()
 # =========================================================
 
 def hex_color(hex_value):
+
     hex_value = hex_value.lstrip("#")
 
     r = int(hex_value[0:2], 16) / 255.0
@@ -120,6 +317,7 @@ def hex_color(hex_value):
     b = int(hex_value[4:6], 16) / 255.0
 
     def srgb_to_linear(c):
+
         if c <= 0.04045:
             return c / 12.92
 
@@ -134,118 +332,339 @@ def hex_color(hex_value):
 
 
 # =========================================================
-# CREATE SHADER NODES
+# DRIVER HELPERS
 # =========================================================
 
-texcoord = nodes.new("ShaderNodeTexCoord")
-texcoord.location = (-1700, 0)
+def angular_speed(period_seconds):
+    """
+    Radians per frame.
+
+    Frame 1 represents time zero.
+    """
+
+    return (
+        2.0 * math.pi
+    ) / (
+        FPS * period_seconds
+    )
+
+
+def add_socket_driver(socket, expression, index=None):
+    """
+    Add a native Blender driver to a node socket.
+
+    f = current scene frame
+    """
+
+    if index is None:
+        fcurve = socket.driver_add(
+            "default_value"
+        )
+
+    else:
+        fcurve = socket.driver_add(
+            "default_value",
+            index
+        )
+
+    driver = fcurve.driver
+    driver.type = 'SCRIPTED'
+
+    var = driver.variables.new()
+    var.name = "f"
+    var.type = 'SINGLE_PROP'
+
+    target = var.targets[0]
+    target.id_type = 'SCENE'
+    target.id = scene
+    target.data_path = "frame_current"
+
+    driver.expression = expression
+
+    return fcurve
+
+
+# =========================================================
+# MOTION SPEED
+# =========================================================
+#
+# This is the second slower version we settled on.
+#
+# Every period remains an exact divisor of 600 seconds.
+#
+# Complete cycles:
+#
+#   23
+#   18
+#   13
+#   10
+#    8
+#
+# Therefore all motion returns exactly to its starting
+# state after 600 seconds.
+#
+
+PERIOD_1 = 600.0 / 23.0
+PERIOD_2 = 600.0 / 18.0
+PERIOD_3 = 600.0 / 13.0
+PERIOD_4 = 600.0 / 10.0
+PERIOD_5 = 600.0 / 8.0
+
+K24 = angular_speed(PERIOD_1)
+K30 = angular_speed(PERIOD_2)
+K40 = angular_speed(PERIOD_3)
+K50 = angular_speed(PERIOD_4)
+K60 = angular_speed(PERIOD_5)
+
+
+# =========================================================
+# TEXTURE COORDINATES
+# =========================================================
+
+texcoord = nodes.new(
+    "ShaderNodeTexCoord"
+)
+
+texcoord.location = (
+    -1700,
+    0
+)
 
 
 # =========================================================
 # BASE FIELD
 # =========================================================
 
-base_map = nodes.new("ShaderNodeMapping")
-base_map.location = (-1450, 220)
+base_map = nodes.new(
+    "ShaderNodeMapping"
+)
 
-base_noise = nodes.new("ShaderNodeTexNoise")
-base_noise.location = (-1180, 220)
+base_map.location = (
+    -1450,
+    220
+)
+
+
+base_noise = nodes.new(
+    "ShaderNodeTexNoise"
+)
+
+base_noise.location = (
+    -1180,
+    220
+)
 
 base_noise.noise_dimensions = '4D'
 
-# More granular than the first version.
-base_noise.inputs["Scale"].default_value = 2.0
+base_noise.inputs[
+    "Scale"
+].default_value = 2.0
 
-base_noise.inputs["Detail"].default_value = 2.0
-base_noise.inputs["Roughness"].default_value = 0.32
-base_noise.inputs["Distortion"].default_value = 0.16
+base_noise.inputs[
+    "Detail"
+].default_value = 2.0
 
-base_ramp = nodes.new("ShaderNodeValToRGB")
-base_ramp.location = (-880, 220)
+base_noise.inputs[
+    "Roughness"
+].default_value = 0.32
+
+base_noise.inputs[
+    "Distortion"
+].default_value = 0.16
+
+
+base_ramp = nodes.new(
+    "ShaderNodeValToRGB"
+)
+
+base_ramp.location = (
+    -880,
+    220
+)
 
 
 # =========================================================
 # LARGE GLOW FIELD
 # =========================================================
 
-glow_map = nodes.new("ShaderNodeMapping")
-glow_map.location = (-1450, -180)
+glow_map = nodes.new(
+    "ShaderNodeMapping"
+)
 
-glow_map.inputs["Scale"].default_value = (0.72, 0.72, 0.72)
+glow_map.location = (
+    -1450,
+    -180
+)
 
-glow_noise = nodes.new("ShaderNodeTexNoise")
-glow_noise.location = (-1180, -180)
+glow_map.inputs[
+    "Scale"
+].default_value = (
+    0.72,
+    0.72,
+    0.72
+)
+
+
+glow_noise = nodes.new(
+    "ShaderNodeTexNoise"
+)
+
+glow_noise.location = (
+    -1180,
+    -180
+)
 
 glow_noise.noise_dimensions = '4D'
 
-# More granular than the first version.
-glow_noise.inputs["Scale"].default_value = 1.05
+glow_noise.inputs[
+    "Scale"
+].default_value = 1.05
 
-glow_noise.inputs["Detail"].default_value = 1.0
-glow_noise.inputs["Roughness"].default_value = 0.20
-glow_noise.inputs["Distortion"].default_value = 0.03
+glow_noise.inputs[
+    "Detail"
+].default_value = 1.0
 
-glow_ramp = nodes.new("ShaderNodeValToRGB")
-glow_ramp.location = (-880, -180)
+glow_noise.inputs[
+    "Roughness"
+].default_value = 0.20
+
+glow_noise.inputs[
+    "Distortion"
+].default_value = 0.03
+
+
+glow_ramp = nodes.new(
+    "ShaderNodeValToRGB"
+)
+
+glow_ramp.location = (
+    -880,
+    -180
+)
 
 
 # =========================================================
 # SECONDARY SOFT FIELD
 # =========================================================
 
-soft_map = nodes.new("ShaderNodeMapping")
-soft_map.location = (-1450, -560)
+soft_map = nodes.new(
+    "ShaderNodeMapping"
+)
 
-soft_map.inputs["Scale"].default_value = (0.48, 0.48, 0.48)
+soft_map.location = (
+    -1450,
+    -560
+)
 
-soft_noise = nodes.new("ShaderNodeTexNoise")
-soft_noise.location = (-1180, -560)
+soft_map.inputs[
+    "Scale"
+].default_value = (
+    0.48,
+    0.48,
+    0.48
+)
+
+
+soft_noise = nodes.new(
+    "ShaderNodeTexNoise"
+)
+
+soft_noise.location = (
+    -1180,
+    -560
+)
 
 soft_noise.noise_dimensions = '4D'
 
-# More granular than the first version.
-soft_noise.inputs["Scale"].default_value = 0.80
+soft_noise.inputs[
+    "Scale"
+].default_value = 0.80
 
-soft_noise.inputs["Detail"].default_value = 1.0
-soft_noise.inputs["Roughness"].default_value = 0.15
-soft_noise.inputs["Distortion"].default_value = 0.0
+soft_noise.inputs[
+    "Detail"
+].default_value = 1.0
 
-soft_ramp = nodes.new("ShaderNodeValToRGB")
-soft_ramp.location = (-880, -560)
+soft_noise.inputs[
+    "Roughness"
+].default_value = 0.15
+
+soft_noise.inputs[
+    "Distortion"
+].default_value = 0.0
+
+
+soft_ramp = nodes.new(
+    "ShaderNodeValToRGB"
+)
+
+soft_ramp.location = (
+    -880,
+    -560
+)
 
 
 # =========================================================
 # COMPOSITING
 # =========================================================
 
-mix_base_glow = nodes.new("ShaderNodeMixRGB")
-mix_base_glow.location = (-500, 100)
+mix_base_glow = nodes.new(
+    "ShaderNodeMixRGB"
+)
+
+mix_base_glow.location = (
+    -500,
+    100
+)
+
 mix_base_glow.blend_type = 'ADD'
 
-# Reduced from 0.48 to control the bright peaks.
-mix_base_glow.inputs["Fac"].default_value = 0.34
+mix_base_glow.inputs[
+    "Fac"
+].default_value = 0.34
 
 
-mix_soft = nodes.new("ShaderNodeMixRGB")
-mix_soft.location = (-260, 100)
+mix_soft = nodes.new(
+    "ShaderNodeMixRGB"
+)
+
+mix_soft.location = (
+    -260,
+    100
+)
+
 mix_soft.blend_type = 'ADD'
 
-# Reduced from 0.28.
-mix_soft.inputs["Fac"].default_value = 0.22
+mix_soft.inputs[
+    "Fac"
+].default_value = 0.22
 
 
 # =========================================================
 # EMISSION + OUTPUT
 # =========================================================
 
-emission = nodes.new("ShaderNodeEmission")
-emission.location = (20, 100)
+emission = nodes.new(
+    "ShaderNodeEmission"
+)
 
-# Keep overall material strength neutral.
-emission.inputs["Strength"].default_value = 1.0
+emission.location = (
+    20,
+    100
+)
 
-output = nodes.new("ShaderNodeOutputMaterial")
-output.location = (280, 100)
+emission.inputs[
+    "Strength"
+].default_value = 1.0
+
+
+output = nodes.new(
+    "ShaderNodeOutputMaterial"
+)
+
+output.location = (
+    280,
+    100
+)
 
 
 # =========================================================
@@ -254,28 +673,43 @@ output.location = (280, 100)
 
 base_cr = base_ramp.color_ramp
 
-# Deep warm purple / near-black.
-base_cr.elements[0].position = 0.0
-base_cr.elements[0].color = hex_color("#0C080F")
+# Slightly softer interpolation between color stops.
+base_cr.interpolation = 'EASE'
 
-# Brightest normal base tone.
+base_cr.elements[0].position = 0.0
+base_cr.elements[0].color = hex_color(
+    "#0C080F"
+)
+
 base_cr.elements[1].position = 1.0
-base_cr.elements[1].color = hex_color("#664381")
+base_cr.elements[1].color = hex_color(
+    "#664381"
+)
 
 b1 = base_cr.elements.new(0.20)
-b1.color = hex_color("#120C17")
+b1.color = hex_color(
+    "#120C17"
+)
 
 b2 = base_cr.elements.new(0.40)
-b2.color = hex_color("#1F1427")
+b2.color = hex_color(
+    "#1F1427"
+)
 
 b3 = base_cr.elements.new(0.60)
-b3.color = hex_color("#2B1C36")
+b3.color = hex_color(
+    "#2B1C36"
+)
 
 b4 = base_cr.elements.new(0.78)
-b4.color = hex_color("#3D284D")
+b4.color = hex_color(
+    "#3D284D"
+)
 
 b5 = base_cr.elements.new(0.90)
-b5.color = hex_color("#523567")
+b5.color = hex_color(
+    "#523567"
+)
 
 
 # =========================================================
@@ -284,26 +718,37 @@ b5.color = hex_color("#523567")
 
 glow_cr = glow_ramp.color_ramp
 
-glow_cr.elements[0].position = 0.0
-glow_cr.elements[0].color = hex_color("#000000")
+glow_cr.interpolation = 'EASE'
 
-# Reduced from the brighter #B497CA.
+glow_cr.elements[0].position = 0.0
+glow_cr.elements[0].color = hex_color(
+    "#000000"
+)
+
 glow_cr.elements[1].position = 1.0
-glow_cr.elements[1].color = hex_color("#A17DBC")
+glow_cr.elements[1].color = hex_color(
+    "#A17DBC"
+)
 
 g1 = glow_cr.elements.new(0.72)
-g1.color = hex_color("#000000")
+g1.color = hex_color(
+    "#000000"
+)
 
 g2 = glow_cr.elements.new(0.84)
-g2.color = hex_color("#3D284D")
+g2.color = hex_color(
+    "#3D284D"
+)
 
-# Reduced from #7B509B.
 g3 = glow_cr.elements.new(0.93)
-g3.color = hex_color("#664381")
+g3.color = hex_color(
+    "#664381"
+)
 
-# Reduced from #A17DBC.
 g4 = glow_cr.elements.new(0.985)
-g4.color = hex_color("#8E63AF")
+g4.color = hex_color(
+    "#8E63AF"
+)
 
 
 # =========================================================
@@ -312,20 +757,32 @@ g4.color = hex_color("#8E63AF")
 
 soft_cr = soft_ramp.color_ramp
 
+soft_cr.interpolation = 'EASE'
+
 soft_cr.elements[0].position = 0.0
-soft_cr.elements[0].color = hex_color("#000000")
+soft_cr.elements[0].color = hex_color(
+    "#000000"
+)
 
 soft_cr.elements[1].position = 1.0
-soft_cr.elements[1].color = hex_color("#6E4A83")
+soft_cr.elements[1].color = hex_color(
+    "#6E4A83"
+)
 
 s1 = soft_cr.elements.new(0.67)
-s1.color = hex_color("#000000")
+s1.color = hex_color(
+    "#000000"
+)
 
 s2 = soft_cr.elements.new(0.82)
-s2.color = hex_color("#211529")
+s2.color = hex_color(
+    "#211529"
+)
 
 s3 = soft_cr.elements.new(0.94)
-s3.color = hex_color("#4B315B")
+s3.color = hex_color(
+    "#4B315B"
+)
 
 
 # =========================================================
@@ -383,7 +840,7 @@ links.new(
 )
 
 
-# Combine base + glow
+# Base + glow
 links.new(
     base_ramp.outputs["Color"],
     mix_base_glow.inputs[1]
@@ -395,7 +852,7 @@ links.new(
 )
 
 
-# Add secondary soft field
+# Add soft field
 links.new(
     mix_base_glow.outputs["Color"],
     mix_soft.inputs[1]
@@ -407,7 +864,7 @@ links.new(
 )
 
 
-# Final material
+# Final output
 links.new(
     mix_soft.outputs["Color"],
     emission.inputs["Color"]
@@ -420,211 +877,225 @@ links.new(
 
 
 # =========================================================
-# REMOVE PREVIOUS FRAME HANDLER
+# BASE FIELD DRIVERS
 # =========================================================
 
-# Useful when re-running this script without restarting Blender.
-
-for handler in list(bpy.app.handlers.frame_change_pre):
-
-    if getattr(handler, "__name__", "") == "update_abstract_loop":
-        bpy.app.handlers.frame_change_pre.remove(handler)
-
-
-# =========================================================
-# MOTION HELPER
-# =========================================================
-
-def cycle_angle(seconds, period):
-    """
-    Calculate an angle for a repeating cycle.
-
-    Every period below divides exactly into 600 seconds,
-    so all motion returns to its original state at the
-    10-minute boundary.
-    """
-
-    return 2.0 * math.pi * seconds / period
-
-
-# =========================================================
-# SEAMLESS ANIMATION
-# =========================================================
-
-def update_abstract_loop(scene):
-
-    frame = scene.frame_current
-
-    # Frame 1 is time zero.
-    seconds = (frame - scene.frame_start) / FPS
-
-
-    # -----------------------------------------------------
-    # CYCLIC MOTION PERIODS
-    # -----------------------------------------------------
-
-    a24 = cycle_angle(seconds, 24.0)
-    a30 = cycle_angle(seconds, 30.0)
-    a40 = cycle_angle(seconds, 40.0)
-    a50 = cycle_angle(seconds, 50.0)
-    a60 = cycle_angle(seconds, 60.0)
-
-
-    # =====================================================
-    # BASE FIELD — 30 / 60 SECOND EVOLUTION
-    # =====================================================
-
-    base_noise.inputs["W"].default_value = (
-        1.3
-        + 0.72 * math.sin(a30)
-        + 0.18 * math.sin(a60)
+add_socket_driver(
+    base_noise.inputs["W"],
+    (
+        f"1.3"
+        f" + 0.72*sin((f-1)*{K30:.17g})"
+        f" + 0.18*sin((f-1)*{K60:.17g})"
     )
+)
 
 
-    # =====================================================
-    # BASE FIELD — SPATIAL DRIFT
-    # =====================================================
-
-    base_loc = base_map.inputs["Location"].default_value
-
-    base_loc[0] = (
-        0.34 * math.cos(a40)
-        + 0.08 * math.sin(a24)
-    )
-
-    base_loc[1] = (
-        0.24 * math.sin(a30)
-        + 0.06 * math.cos(a60)
-    )
-
-    base_loc[2] = (
-        0.08 * math.sin(a50)
-    )
+# Base X position
+add_socket_driver(
+    base_map.inputs["Location"],
+    (
+        f"0.34*cos((f-1)*{K40:.17g})"
+        f" + 0.08*sin((f-1)*{K24:.17g})"
+    ),
+    0
+)
 
 
-    # =====================================================
-    # BASE FIELD — SCALE BREATHING
-    # =====================================================
-
-    base_scale = base_map.inputs["Scale"].default_value
-
-    base_breathe = (
-        1.0
-        + 0.045 * math.sin(a24)
-    )
-
-    base_scale[0] = base_breathe
-    base_scale[1] = base_breathe
-    base_scale[2] = 1.0
+# Base Y position
+add_socket_driver(
+    base_map.inputs["Location"],
+    (
+        f"0.24*sin((f-1)*{K30:.17g})"
+        f" + 0.06*cos((f-1)*{K60:.17g})"
+    ),
+    1
+)
 
 
-    # =====================================================
-    # GLOW FIELD — EVOLUTION
-    # =====================================================
-
-    glow_noise.inputs["W"].default_value = (
-        2.1
-        + 0.68 * math.cos(a40)
-        + 0.15 * math.sin(a30)
-    )
-
-
-    # =====================================================
-    # GLOW FIELD — SPATIAL DRIFT
-    # =====================================================
-
-    glow_loc = glow_map.inputs["Location"].default_value
-
-    glow_loc[0] = (
-        0.28 * math.cos(a50 + 0.8)
-        + 0.06 * math.sin(a24)
-    )
-
-    glow_loc[1] = (
-        0.22 * math.sin(a40 + 0.5)
-    )
-
-    glow_loc[2] = (
-        0.06 * math.cos(a30)
-    )
+# Base Z position
+add_socket_driver(
+    base_map.inputs["Location"],
+    (
+        f"0.08*sin((f-1)*{K50:.17g})"
+    ),
+    2
+)
 
 
-    # =====================================================
-    # GLOW FIELD — SCALE BREATHING
-    # =====================================================
-
-    glow_scale = glow_map.inputs["Scale"].default_value
-
-    glow_breathe = (
-        0.72
-        + 0.055 * math.cos(a30)
-    )
-
-    glow_scale[0] = glow_breathe
-    glow_scale[1] = glow_breathe
-    glow_scale[2] = 0.72
+# Base X scale
+add_socket_driver(
+    base_map.inputs["Scale"],
+    (
+        f"1.0"
+        f" + 0.045*sin((f-1)*{K24:.17g})"
+    ),
+    0
+)
 
 
-    # =====================================================
-    # SECONDARY SOFT FIELD — EVOLUTION
-    # =====================================================
+# Base Y scale
+add_socket_driver(
+    base_map.inputs["Scale"],
+    (
+        f"1.0"
+        f" + 0.045*sin((f-1)*{K24:.17g})"
+    ),
+    1
+)
 
-    soft_noise.inputs["W"].default_value = (
-        0.7
-        + 0.55 * math.sin(a50 + 1.1)
-        + 0.12 * math.cos(a24)
-    )
-
-
-    # =====================================================
-    # SECONDARY SOFT FIELD — SPATIAL DRIFT
-    # =====================================================
-
-    soft_loc = soft_map.inputs["Location"].default_value
-
-    soft_loc[0] = (
-        0.32 * math.sin(a60 + 0.3)
-    )
-
-    soft_loc[1] = (
-        0.26 * math.cos(a50 + 1.0)
-    )
-
-    soft_loc[2] = (
-        0.05 * math.sin(a40)
-    )
-
-
-    # =====================================================
-    # SECONDARY SOFT FIELD — SCALE BREATHING
-    # =====================================================
-
-    soft_scale = soft_map.inputs["Scale"].default_value
-
-    soft_breathe = (
-        0.48
-        + 0.035 * math.sin(a40 + 1.5)
-    )
-
-    soft_scale[0] = soft_breathe
-    soft_scale[1] = soft_breathe
-    soft_scale[2] = 0.48
+base_map.inputs[
+    "Scale"
+].default_value[2] = 1.0
 
 
 # =========================================================
-# REGISTER ANIMATION
+# GLOW FIELD DRIVERS
 # =========================================================
 
-bpy.app.handlers.frame_change_pre.append(update_abstract_loop)
+add_socket_driver(
+    glow_noise.inputs["W"],
+    (
+        f"2.1"
+        f" + 0.68*cos((f-1)*{K40:.17g})"
+        f" + 0.15*sin((f-1)*{K30:.17g})"
+    )
+)
+
+
+# Glow X position
+add_socket_driver(
+    glow_map.inputs["Location"],
+    (
+        f"0.28*cos((f-1)*{K50:.17g} + 0.8)"
+        f" + 0.06*sin((f-1)*{K24:.17g})"
+    ),
+    0
+)
+
+
+# Glow Y position
+add_socket_driver(
+    glow_map.inputs["Location"],
+    (
+        f"0.22*sin((f-1)*{K40:.17g} + 0.5)"
+    ),
+    1
+)
+
+
+# Glow Z position
+add_socket_driver(
+    glow_map.inputs["Location"],
+    (
+        f"0.06*cos((f-1)*{K30:.17g})"
+    ),
+    2
+)
+
+
+# Glow X scale
+add_socket_driver(
+    glow_map.inputs["Scale"],
+    (
+        f"0.72"
+        f" + 0.055*cos((f-1)*{K30:.17g})"
+    ),
+    0
+)
+
+
+# Glow Y scale
+add_socket_driver(
+    glow_map.inputs["Scale"],
+    (
+        f"0.72"
+        f" + 0.055*cos((f-1)*{K30:.17g})"
+    ),
+    1
+)
+
+glow_map.inputs[
+    "Scale"
+].default_value[2] = 0.72
+
+
+# =========================================================
+# SOFT FIELD DRIVERS
+# =========================================================
+
+add_socket_driver(
+    soft_noise.inputs["W"],
+    (
+        f"0.7"
+        f" + 0.55*sin((f-1)*{K50:.17g} + 1.1)"
+        f" + 0.12*cos((f-1)*{K24:.17g})"
+    )
+)
+
+
+# Soft X position
+add_socket_driver(
+    soft_map.inputs["Location"],
+    (
+        f"0.32*sin((f-1)*{K60:.17g} + 0.3)"
+    ),
+    0
+)
+
+
+# Soft Y position
+add_socket_driver(
+    soft_map.inputs["Location"],
+    (
+        f"0.26*cos((f-1)*{K50:.17g} + 1.0)"
+    ),
+    1
+)
+
+
+# Soft Z position
+add_socket_driver(
+    soft_map.inputs["Location"],
+    (
+        f"0.05*sin((f-1)*{K40:.17g})"
+    ),
+    2
+)
+
+
+# Soft X scale
+add_socket_driver(
+    soft_map.inputs["Scale"],
+    (
+        f"0.48"
+        f" + 0.035*sin((f-1)*{K40:.17g} + 1.5)"
+    ),
+    0
+)
+
+
+# Soft Y scale
+add_socket_driver(
+    soft_map.inputs["Scale"],
+    (
+        f"0.48"
+        f" + 0.035*sin((f-1)*{K40:.17g} + 1.5)"
+    ),
+    1
+)
+
+soft_map.inputs[
+    "Scale"
+].default_value[2] = 0.48
 
 
 # =========================================================
 # INITIALIZE FRAME 1
 # =========================================================
 
-scene.frame_set(scene.frame_start)
-
-update_abstract_loop(scene)
+scene.frame_set(
+    scene.frame_start
+)
 
 
 # =========================================================
@@ -636,26 +1107,47 @@ print("===============================================")
 print("PURPLE ABSTRACT FIELD READY")
 print("===============================================")
 print("")
-print("Resolution: 1920 x 1080")
+print(f"Orientation: {OUTPUT_ORIENTATION}")
+print(f"Resolution: {WIDTH} x {HEIGHT}")
 print("FPS: 30")
 print("Duration: 10 minutes")
-print("Total frames:", TOTAL_FRAMES)
+print("Frames:", TOTAL_FRAMES)
 print("")
-print("Noise scales:")
-print("  Base: 2.00")
-print("  Glow: 1.05")
-print("  Soft: 0.80")
+print("OUTPUT:")
+print("  MPEG-4 / H.264")
+print("  Perceptually Lossless")
+print("  //renders/abstract_loop.mp4")
 print("")
-print("Motion cycles:")
-print("  24 seconds")
-print("  30 seconds")
-print("  40 seconds")
-print("  50 seconds")
-print("  60 seconds")
+print("QUALITY:")
+print("  EEVEE render samples: 16")
+print("  Dithering: 1.0")
+print("  Color ramps: EASE")
+print("  Ray tracing: OFF")
+print("  Motion blur: OFF")
 print("")
-print("All cycles realign at exactly 10 minutes.")
+print("PERFORMANCE:")
+print("  Persistent render data: ON")
+print("  Interface lock during render: ON")
+print("  Sequencer processing: OFF")
+print("  Compositor processing: OFF")
+print("  Anisotropic filtering: OFF")
+print("")
+print("ANIMATION:")
+print("  Native Blender drivers")
+print("  No Python frame-change handler")
+print("")
+print("Loop periods:")
+print(f"  {PERIOD_1:.3f} seconds")
+print(f"  {PERIOD_2:.3f} seconds")
+print(f"  {PERIOD_3:.3f} seconds")
+print(f"  {PERIOD_4:.3f} seconds")
+print(f"  {PERIOD_5:.3f} seconds")
+print("")
+print("All motion realigns at exactly 600 seconds.")
+print("Frame 18001 would duplicate frame 1.")
+print("Frame 18000 is the final rendered frame.")
 print("")
 print("F12      = render current frame")
-print("Space    = preview motion")
-print("Ctrl+F12 = render full PNG sequence")
+print("Space    = preview animation")
+print("Ctrl+F12 = render full MP4")
 print("")
